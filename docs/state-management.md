@@ -235,6 +235,7 @@ A snapshot of a sidebar that has gone 2+ ticks without a viewer first reloads `G
 Agent hooks (hook.sh)
   → CLI `hook` subcommand (cli/hook.rs)
     → resolve_adapter() (event.rs) → adapter.parse() → AgentEvent
+    → adapter.pane() → the pane the event belongs to ($TMUX_PANE, see below)
     → handle_event() writes @pane_* tmux options + /tmp activity log files
                         ↓
 TUI main loop (app::run in app.rs; submodules app/{setup,workers,input,render})
@@ -262,6 +263,19 @@ TUI main loop (app::run in app.rs; submodules app/{setup,workers,input,render})
                         ↓
   → ui::draw() renders frame         ← reads all AppState fields
 ```
+
+### Which pane an event belongs to
+
+A hook inherits `$TMUX_PANE` from the agent that runs it, which is the agent's own pane for Claude Code and OpenCode. Codex runs its sessions, and their hooks, in one background `codex app-server` daemon per `CODEX_HOME`, so there `$TMUX_PANE` names the pane that happened to start the daemon. When a hook has such a daemon above it, `adapter/codex/daemon.rs` looks for the session among the Codex TUIs that run in tmux with the same `CODEX_HOME`, in this order:
+
+1. The pane whose `@pane_session_id` is the session.
+2. The TUI with the session id on its command line (`codex resume <id>`).
+3. In the session's directory, the TUI without a session yet that started at most 10 seconds before the session was created. Session ids are UUIDv7, so they carry their creation time.
+4. At the start of a turn only: the focused pane in that directory (`/new`, the resume picker), or the only one there.
+
+An event that matches no pane is dropped. The daemon keeps sessions running after their TUI quit or moved on, and those must not write to a pane that shows something else. For the same reason `SessionEnd` only uses rule 1.
+
+Two TUIs started within about a second of each other in the same directory can be mistaken for one another by rule 3.
 
 ### Unread mark
 

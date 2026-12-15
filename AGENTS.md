@@ -33,7 +33,8 @@ The binary has two modes controlled by CLI args (`src/cli/mod.rs`):
 ```
 Agent hooks (hook.sh) → CLI `hook` subcommand
                            ↓
-        adapter/ normalizes raw JSON into AgentEventKind
+        adapter/ normalizes raw JSON into AgentEventKind and
+        picks the pane (Codex: see adapter/codex/daemon.rs)
                            ↓
         event/ builds an internal AgentEvent
                            ↓

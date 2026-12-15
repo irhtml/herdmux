@@ -7,6 +7,12 @@ use crate::tmux::{CLAUDE_AGENT, CODEX_AGENT, OPENCODE_AGENT};
 /// Adapter that converts external agent events into internal `AgentEvent`.
 pub trait EventAdapter {
     fn parse(&self, event_name: &str, input: &Value) -> Option<AgentEvent>;
+
+    /// Pane the event belongs to, given the hook's `$TMUX_PANE` (empty when
+    /// unset). `None` drops the event: no pane shows its session.
+    fn pane(&self, _event: &AgentEvent, _input: &Value, env_pane: &str) -> Option<String> {
+        Some(env_pane.to_string()).filter(|pane| !pane.is_empty())
+    }
 }
 
 pub fn resolve_adapter(agent_name: &str) -> Option<Box<dyn EventAdapter>> {

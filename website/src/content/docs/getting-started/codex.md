@@ -21,3 +21,4 @@ If you already have a `[features]` table, add `codex_hooks = true` under it.
 3. Click `ⓘ`, then click `[copy]` next to `codex` in the Notices popup.
 4. Switch back to the Codex pane and paste. Codex runs `herdmux setup codex` and merges the hooks into `~/.codex/hooks.json`.
 5. Restart Codex after changing `config.toml` so the feature flag takes effect.
+6. Codex asks you to review new or changed hooks the next time it starts. They do not run until you trust them.

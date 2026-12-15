@@ -28,13 +28,19 @@ pub(crate) fn cmd_hook(args: &[String]) -> i32 {
         return 0;
     };
 
-    let pane = tmux_pane();
-    if pane.is_empty() {
-        return 0;
-    }
-
     let input = read_stdin_json();
     let Some(event) = adapter.parse(event_name, &input) else {
+        return 0;
+    };
+    let Some(pane) = adapter.pane(&event, &input, &tmux_pane()) else {
+        // The agent waits for this answer whether or not a pane shows it.
+        if let AgentEvent::Stop {
+            response: Some(response),
+            ..
+        } = &event
+        {
+            println!("{response}");
+        }
         return 0;
     };
 

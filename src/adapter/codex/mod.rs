@@ -4,6 +4,8 @@ use serde_json::Value;
 
 use super::{HookRegistration, json_str, json_value_or_null, optional_str};
 
+mod daemon;
+
 pub struct CodexAdapter;
 
 impl CodexAdapter {
@@ -132,6 +134,15 @@ impl EventAdapter for CodexAdapter {
             }
             _ => None,
         }
+    }
+
+    fn pane(&self, event: &AgentEvent, input: &Value, env_pane: &str) -> Option<String> {
+        daemon::resolve_pane(
+            event,
+            json_str(input, "session_id"),
+            json_str(input, "cwd"),
+            env_pane,
+        )
     }
 }
 

@@ -116,6 +116,18 @@ impl ProcessSnapshot {
         seen
     }
 
+    /// The parent of `pid`, its grandparent, and so on.
+    pub(crate) fn ancestors(&self, pid: u32) -> impl Iterator<Item = u32> {
+        let parent = |pid: &u32| {
+            self.children_of
+                .iter()
+                .find(|(_, children)| children.contains(pid))
+                .map(|(&parent, _)| parent)
+        };
+        // Bounded, since a reused pid could close a loop in the snapshot.
+        std::iter::successors(parent(&pid), parent).take(64)
+    }
+
     pub(crate) fn tree_has_agent(&self, seed_pids: &[u32], agent: &AgentType) -> bool {
         let agent_name = agent.as_str();
         self.descendants(seed_pids).into_iter().any(|pid| {
@@ -287,6 +299,56 @@ pub(crate) fn process_cwd(pid: u32) -> Option<String> {
     }
 }
 
+/// When a process started, in epoch milliseconds. Never later than the real
+/// start, so it can be compared with what the process did afterwards.
+pub(crate) fn started_ms(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    let age_ms = {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+        // SAFETY: sysconf only reads a system constant.
+        let ticks_per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        age_from_stat(&stat, &uptime, u64::try_from(ticks_per_sec).ok()?)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let age_ms = {
+        let output = Command::new("ps")
+            .args(["-o", "etime=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        age_from_etime(String::from_utf8_lossy(&output.stdout).trim())?
+    };
+    crate::time::now_epoch_millis().checked_sub(age_ms)
+}
+
+/// Age in milliseconds from `/proc/<pid>/stat` and `/proc/uptime`, rounded up
+/// by one clock tick.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn age_from_stat(stat: &str, uptime: &str, ticks_per_sec: u64) -> Option<u64> {
+    // The command name may hold spaces and parentheses, so count fields after
+    // its last `)`: starttime is field 22 and the next one is field 3.
+    let fields = &stat[stat.rfind(')')? + 1..];
+    let start_ticks: u64 = fields.split_whitespace().nth(19)?.parse().ok()?;
+    let uptime_secs: f64 = uptime.split_whitespace().next()?.parse().ok()?;
+    let started_ms = start_ticks.checked_mul(1000)?.checked_div(ticks_per_sec)?;
+    let tick_ms = 1000u64.checked_div(ticks_per_sec)?;
+    Some(((uptime_secs * 1000.0) as u64 + tick_ms).saturating_sub(started_ms))
+}
+
+/// Age in milliseconds from `ps -o etime` (`[[dd-]hh:]mm:ss`), rounded up to
+/// the next second.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn age_from_etime(etime: &str) -> Option<u64> {
+    let (days, clock) = match etime.split_once('-') {
+        Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
+        None => (0, etime),
+    };
+    let secs = clock
+        .split(':')
+        .try_fold(0, |secs, part| Some(secs * 60 + part.parse::<u64>().ok()?))?;
+    Some((days * 86_400 + secs + 1) * 1000)
+}
+
 /// Rewrite a raw agent argv so it starts with the bare agent name:
 /// `/…/vendor/…/codex --yolo` and `bun /…/codex.js --yolo` both become
 /// `codex --yolo`. When no token names the agent (a process that rewrote
@@ -334,6 +396,36 @@ mod tests {
         assert!(seen.contains(&3));
         assert!(seen.contains(&4));
         assert!(seen.contains(&5));
+    }
+
+    #[test]
+    fn ancestors_walks_up_to_the_root() {
+        let snapshot =
+            ProcessSnapshot::from_ps_output("1 0 init init\n10 1 sh sh\n11 10 vim vim\n12 1 x x\n");
+        assert_eq!(snapshot.ancestors(11).collect::<Vec<_>>(), [10, 1, 0]);
+        assert_eq!(snapshot.ancestors(99).count(), 0);
+    }
+
+    #[test]
+    fn age_from_stat_skips_the_command_name() {
+        let stat = "42 (tmux: a) b) S 1 42 42 0 -1 4194560 1 2 3 4 5 6 7 8 20 0 1 0 5000 99 100";
+        assert_eq!(age_from_stat(stat, "60.25 100.00\n", 100), Some(10_260));
+        assert_eq!(age_from_stat("42 (x) S 1", "60.25 1", 100), None);
+    }
+
+    #[test]
+    fn age_from_etime_reads_every_form() {
+        assert_eq!(age_from_etime("00:05"), Some(6_000));
+        assert_eq!(age_from_etime("01:02:03"), Some(3_724_000));
+        assert_eq!(age_from_etime("2-00:00:01"), Some(172_802_000));
+        assert_eq!(age_from_etime(""), None);
+    }
+
+    #[test]
+    fn started_ms_is_before_now() {
+        let started = started_ms(std::process::id()).expect("own start time");
+        let now = crate::time::now_epoch_millis();
+        assert!(started <= now && now - started < 3_600_000);
     }
 
     #[test]
